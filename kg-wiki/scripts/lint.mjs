@@ -8,6 +8,51 @@ import { isDirectory, isFile, isMainModule, isPathInside, relativePosix, walkFil
 import { VaultNotFoundError, findVault, hasAgentsMd, vaultOptionsFor } from "../../lib/vault.mjs";
 
 export const CHECKS = ["deadlink", "orphan", "rawlink", "indexsync", "logsync", "empty", "image"];
+
+export function findingIdentity(check, finding) {
+  const path = String(finding?.page ?? finding?.domain ?? finding?.image ?? finding?.raw ?? "");
+  let target = "";
+  if (check === "deadlink") target = String(finding?.link ?? "");
+  else if (check === "rawlink") target = String(finding?.raw ?? "");
+  else if (check === "indexsync") target = String(finding?.issue ?? "");
+  else if (check === "image") {
+    target = finding?.kind === "dead_image" || finding?.kind === "ambiguous_image"
+      ? String(finding?.ref ?? "")
+      : String(finding?.image ?? "");
+  }
+  return JSON.stringify([check, path, target, check === "image" ? String(finding?.kind ?? "") : ""]);
+}
+
+export function compareFindings(todo, currentFindings, baselineFindings) {
+  const fresh = {};
+  let newTotal = 0;
+  let baselineTotal = 0;
+  let currentTotal = 0;
+  for (const name of todo) {
+    const current = currentFindings[name] ?? [];
+    const baseline = baselineFindings[name];
+    if (!Array.isArray(baseline)) throw new Error(`基线缺少检查项 ${name} 的结果`);
+    baselineTotal += baseline.length;
+    currentTotal += current.length;
+    const oldKeys = new Set(baseline.map((item) => findingIdentity(name, item)));
+    fresh[name] = current.filter((item) => !oldKeys.has(findingIdentity(name, item)));
+    newTotal += fresh[name].length;
+  }
+  return { new_findings: fresh, new_total: newTotal, baseline_total: baselineTotal, current_total: currentTotal };
+}
+
+export function readBaseline(file) {
+  if (!isFile(file)) throw new Error(`基线文件不存在：${file}`);
+  let data;
+  try { data = JSON.parse(readFileSync(file, "utf8")); }
+  catch { throw new Error(`基线文件不是合法 JSON：${file}`); }
+  if (!data || typeof data !== "object" || Array.isArray(data)) throw new Error(`基线文件格式无效：${file}`);
+  if (typeof data.vault !== "string" || !data.vault) throw new Error(`基线文件缺少 vault 字段：${file}`);
+  if (!data.findings || typeof data.findings !== "object" || Array.isArray(data.findings)) {
+    throw new Error(`基线文件缺少 findings 对象：${file}`);
+  }
+  return data;
+}
 export const MIN_CHARS = 400;
 export const BIG_IMAGE_KB = 500;
 export const UNCOMPRESSED_MIN_KB = 100;
@@ -280,9 +325,42 @@ function printReport(vault, linter, todo, result) {
   return total ? 1 : 0;
 }
 
+function printComparisonReport(vault, linter, todo, result, comparison) {
+  const titles = {
+    deadlink: ["死链（指向不存在的页/文件）", "修：改正链接目标，或补上缺失的页"], orphan: ["孤儿页（没有其他页链接到它）", "修：从相关页建双链"],
+    rawlink: ["raw 原文未被 wiki 引用", "修：有价值则蒸馏，否则确认只是留档"], indexsync: ["index.md 唤醒条目缺失", "修：补对应领域或关键词"],
+    logsync: ["log.md 无摄入记录", "修：补 log 或确认无需追记"], empty: [`内容过短（<${MIN_CHARS} 字符）`, "修：补完或删除占位页"], image: ["图片体积问题", "修：确认后压缩或删除"],
+  };
+  const skipped = todo.filter((name) => result[name].status === "skipped");
+  console.log(`# 库健康检查（对比基线）· ${basename(vault)}\n\n${linter.hasWiki ? `wiki 页数: ${linter.wikiPages().length}` : "非 LLM Wiki 结构（无 wiki/）"}  |  新增问题: ${comparison.new_total}  |  基线旧问题（未重复列出）: ${comparison.baseline_total}  |  跳过: ${skipped.length}\n`);
+  for (const name of todo) {
+    const entry = result[name];
+    const items = comparison.new_findings[name] ?? [];
+    const [title, hint] = titles[name];
+    if (entry.status === "skipped") {
+      console.log(`## ⏭️ ${title} — skipped\n   原因：${entry.reason}\n`);
+      continue;
+    }
+    console.log(`## ${items.length ? "⚠️" : "✅"} ${title} — ${items.length}`);
+    if (items.length) console.log(`   建议：${hint}`);
+    for (const item of items.slice(0, 30)) {
+      if (name === "deadlink") console.log(`   · ${item.page} → [[${item.link}]]`);
+      else if (name === "rawlink") console.log(`   · ${item.raw} ${item.in_log ? "（log 里有记录）" : "（log 里也没记）"}`);
+      else if (name === "empty") console.log(`   · ${item.page} (${item.chars} 字符)`);
+      else if (name === "image") console.log(`   · [${item.kind}] ${item.image || item.page || ""}${item.bytes ? ` (${human(item.bytes)})` : ""}${item.ref ? ` → ${item.ref}` : ""}`);
+      else console.log(`   · ${item.page || item.domain || item.issue || JSON.stringify(item)}${item.issue && (item.page || item.domain) ? ` — ${item.issue}` : ""}`);
+    }
+    if (items.length > 30) console.log(`   … 另有 ${items.length - 30} 条`);
+    console.log();
+  }
+  if (!comparison.new_total) console.log("没有新增问题。");
+  console.log(`\n基线里的 ${comparison.baseline_total} 项旧问题未重复列出；需要全量查看请去掉 --baseline 重新运行 lint.mjs。`);
+  return comparison.new_total ? 1 : 0;
+}
+
 export function main(argv = process.argv.slice(2)) {
-  const { values } = parseArgs({ args: argv, options: { json: { type: "boolean" }, only: { type: "string" }, vault: { type: "string" }, help: { type: "boolean", short: "h" } } });
-  if (values.help) { console.log(`lint.mjs [--json] [--only ${CHECKS.join(",")}] [--vault path]`); return 0; }
+  const { values } = parseArgs({ args: argv, options: { json: { type: "boolean" }, only: { type: "string" }, vault: { type: "string" }, baseline: { type: "string" }, compare: { type: "string" }, help: { type: "boolean", short: "h" } } });
+  if (values.help) { console.log(`lint.mjs [--json] [--only ${CHECKS.join(",")}] [--baseline <前次 --json 输出>] [--vault path]`); return 0; }
   let vault;
   try { vault = findVault({ hint: fileURLToPath(import.meta.url), explicit: values.vault }); }
   catch (error) { if (!(error instanceof VaultNotFoundError)) throw error; console.error(`[错误] ${error.message}`); return 2; }
@@ -290,18 +368,63 @@ export function main(argv = process.argv.slice(2)) {
   if (!todo.length) { console.error(`[错误] --only 无有效检查项。可选: ${CHECKS.join(",")}`); return 2; }
   const linter = createLinter(vault); const result = linter.run(todo);
   const total = Object.values(result).reduce((sum, item) => sum + item.findings.length, 0);
-  if (values.json) {
-    console.log(JSON.stringify({
-      vault,
-      hasAgentsMd: linter.hasAgentsMd,
-      wiki_pages: linter.wikiPages().length,
-      skipped: todo.filter((name) => result[name].status === "skipped"),
-      total_findings: total,
-      findings: Object.fromEntries(todo.map((name) => [name, result[name].findings])),
-      checks: result,
-    }, null, 2));
-    return total ? 1 : 0;
+  const baselinePath = values.baseline ?? values.compare;
+  let comparison = null;
+  if (baselinePath) {
+    try {
+      const baseline = readBaseline(baselinePath);
+      if (resolve(baseline.vault) !== resolve(vault)) {
+        throw new Error(`基线与当前知识库不一致：基线=${baseline.vault}，当前=${vault}`);
+      }
+      const baselineChecks = Object.keys(baseline.findings).sort();
+      const currentChecks = [...todo].sort();
+      if (JSON.stringify(baselineChecks) !== JSON.stringify(currentChecks)) {
+        throw new Error(`基线范围与本次检查不一致：基线=[${baselineChecks.join(",")}]，本次=[${currentChecks.join(",")}]`);
+      }
+      const compared = compareFindings(todo, Object.fromEntries(todo.map((name) => [name, result[name].findings])), baseline.findings);
+      comparison = {
+        status: "ok",
+        baseline: baselinePath,
+        checks: todo,
+        baseline_total: compared.baseline_total,
+        current_total: compared.current_total,
+        new_total: compared.new_total,
+        suppressed_old_total: compared.current_total - compared.new_total,
+        new_findings: compared.new_findings,
+      };
+    } catch (error) {
+      comparison = { status: "error", baseline: baselinePath, checks: todo, error: error instanceof Error ? error.message : String(error), new_findings: null, new_total: null };
+    }
   }
+  const baseOutput = {
+    vault,
+    hasAgentsMd: linter.hasAgentsMd,
+    wiki_pages: linter.wikiPages().length,
+    skipped: todo.filter((name) => result[name].status === "skipped"),
+  };
+  if (comparison?.status === "error") {
+    console.error(`[错误] 无法对比基线：${comparison.error}。未做比较，不能报告新增为 0。`);
+    if (values.json) {
+      console.log(JSON.stringify({ ...baseOutput, total_findings: total, findings: Object.fromEntries(todo.map((name) => [name, result[name].findings])), checks: result, comparison, new_findings: null, new_total: null }, null, 2));
+    }
+    return 2;
+  }
+  if (values.json) {
+    const reportedFindings = comparison ? comparison.new_findings : Object.fromEntries(todo.map((name) => [name, result[name].findings]));
+    const reportedChecks = comparison
+      ? Object.fromEntries(todo.map((name) => [name, { ...result[name], findings: comparison.new_findings[name] }]))
+      : result;
+    const reportedTotal = comparison ? comparison.new_total : total;
+    console.log(JSON.stringify({
+      ...baseOutput,
+      total_findings: reportedTotal,
+      findings: reportedFindings,
+      checks: reportedChecks,
+      ...(comparison ? { comparison, new_findings: comparison.new_findings, new_total: comparison.new_total } : {}),
+    }, null, 2));
+    return reportedTotal ? 1 : 0;
+  }
+  if (comparison) return printComparisonReport(vault, linter, todo, result, comparison);
   return printReport(vault, linter, todo, result);
 }
 

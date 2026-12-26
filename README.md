@@ -87,6 +87,7 @@ ln -s /path/to/repo/kg-ingest ~/.agents/skills/kg-ingest
 
 解析优先级：`--vault` → `KG_VAULT` → 配置文件注册路径 → 从 cwd 向上查找（哨兵为 `AGENTS.md` 或 `wiki/` + `index.md`）。
 显式 `--vault`、`KG_VAULT` 与已注册路径只要目录存在即可用，**各库结构可不同**，不强制都有 `wiki/raw/archive`。
+写入类入口（如 `fetch-web.mjs --vault/--out`）只接受显式有效目录或已注册有效库，不使用 cwd/祖先 `AGENTS.md` 向上查找，也不会回退到别的库；只读检索/体检保留向上查找。多库写入必须显式传 `--vault`，不静默使用默认库。
 
 ```json
 {
@@ -136,6 +137,9 @@ node kg-wiki/scripts/search.mjs "xxx" --rebuild --vault /path/to/vault
 # 自适应体检（deadlink/image 始终执行；缺少 wiki/raw/index.md/log.md 的项自动 skipped）
 node kg-wiki/scripts/lint.mjs --vault /path/to/vault
 node kg-wiki/scripts/lint.mjs --json --only orphan,deadlink,image --vault /path/to/vault
+# 日常写入前后只报新增问题（基线 JSON 放库外临时文件，不写进知识库；默认全量体检行为不变）
+node kg-wiki/scripts/lint.mjs --json --vault /path/to/vault > /tmp/kg-lint-before.json
+node kg-wiki/scripts/lint.mjs --vault /path/to/vault --baseline /tmp/kg-lint-before.json
 
 # 复习挑页
 node kg-wiki/scripts/review.mjs --count 3 --strategy stale --vault /path/to/vault
@@ -159,6 +163,9 @@ node kg-wiki/scripts/init.mjs rollback ~/my-notes
 # 公开网页 → Markdown（纯 Node 零依赖）
 node kg-ingest/scripts/fetch-web.mjs "https://example.com/post" --stdout
 node kg-ingest/scripts/fetch-web.mjs "https://example.com/post" --vault /path/to/vault
+# 自定义库无 raw/ 时只输出预览、不凭空建目录；确认落位后用库内 --out 写入
+node kg-ingest/scripts/fetch-web.mjs "https://example.com/post" --vault /path/to/custom --stdout
+node kg-ingest/scripts/fetch-web.mjs "https://example.com/post" --vault /path/to/custom --out /path/to/custom/papers/post.md
 
 # GitHub / YouTube（Node）
 node kg-ingest/references/github/gh-fetch.mjs repo "owner/repo"

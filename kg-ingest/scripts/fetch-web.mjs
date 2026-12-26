@@ -1,10 +1,10 @@
 #!/usr/bin/env node
 import { createHash } from "node:crypto";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, dirname, extname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { fileURLToPath } from "node:url";
-import { isMainModule } from "../../lib/fs.mjs";
+import { assertPathInside, isDirectory, isMainModule, pathExists } from "../../lib/fs.mjs";
 import { VaultNotFoundError, expandHome, findVault } from "../../lib/vault.mjs";
 
 const UA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36";
@@ -186,25 +186,85 @@ export async function main(argv = process.argv.slice(2), { fetchImpl = fetch } =
     process.stdout.write(content);
     return 0;
   }
-  let output;
-  if (values.out) {
-    output = resolve(expandHome(values.out));
-  } else {
-    let vault;
+  let vault = null;
+  if (!values.out || values.vault) {
     try {
-      vault = findVault({ hint: fileURLToPath(import.meta.url), explicit: values.vault });
+      vault = findVault({ hint: fileURLToPath(import.meta.url), explicit: values.vault, mode: "write" });
     } catch (error) {
       if (!(error instanceof VaultNotFoundError)) throw error;
       console.error(`[错误] ${error.message}`);
       return 2;
     }
-    output = join(vault, "raw", rawFileName(url, title));
   }
-  mkdirSync(dirname(output), { recursive: true });
-  writeFileSync(output, content, "utf8");
+  let output;
+  if (values.out) {
+    output = resolve(expandHome(values.out));
+    if (vault) {
+      try {
+        output = assertPathInside(vault, output, "--out 目标路径");
+      } catch (error) {
+        console.error(`[错误] ${error instanceof Error ? error.message : String(error)}`);
+        return 1;
+      }
+    }
+  } else {
+    const raw = join(vault, "raw");
+    if (!isDirectory(raw)) {
+      process.stdout.write(content);
+      console.error(`[预览未写入] 目标库 ${vault} 没有 raw/ 目录，落位不明；请先读该库 AGENTS.md 的原文约定，确认落位后加 --out <库内路径>，或继续用 --stdout 预览。`);
+      return 4;
+    }
+    try {
+      output = assertPathInside(vault, join(raw, rawFileName(url, title)), "写入路径");
+    } catch (error) {
+      console.error(`[错误] ${error instanceof Error ? error.message : String(error)}`);
+      return 1;
+    }
+  }
+  if (pathExists(output)) {
+    console.error(`[错误] 目标文件已存在，拒绝静默覆盖：${output}`);
+    return 1;
+  }
+  const outputDir = dirname(output);
+  if (isDirectory(outputDir)) {
+    const duplicate = findDuplicateSource(outputDir, url);
+    if (duplicate) {
+      console.error(`[错误] 目标目录已有同来源记录：${duplicate}（写入前查重，未写入）`);
+      return 1;
+    }
+  }
+  try {
+    mkdirSync(outputDir, { recursive: true });
+    if (vault) output = assertPathInside(vault, output, "写入路径");
+    writeFileSync(output, content, { encoding: "utf8", flag: "wx" });
+  } catch (error) {
+    if (error?.code === "EEXIST") {
+      console.error(`[错误] 目标文件已存在，拒绝静默覆盖：${output}`);
+      return 1;
+    }
+    if (vault && /越界|无法解析/.test(error instanceof Error ? error.message : String(error))) {
+      console.error(`[错误] ${error.message}`);
+      return 1;
+    }
+    throw error;
+  }
   console.error(`[ok] 已写入 ${output}`);
   console.log(output);
   return 0;
+}
+
+function findDuplicateSource(directory, url) {
+  const needle = `- 原文链接: ${url}`;
+  let entries = [];
+  try { entries = readdirSync(directory, { withFileTypes: true }); } catch { return null; }
+  for (const entry of entries) {
+    if (!entry.isFile() || !entry.name.startsWith("web-") || extname(entry.name).toLowerCase() !== ".md") continue;
+    const path = join(directory, entry.name);
+    try {
+      if (readFileSync(path, "utf8").includes(`${needle}\n`)) return path;
+    } catch {}
+  }
+  return null;
 }
 
 if (isMainModule(import.meta.url)) {

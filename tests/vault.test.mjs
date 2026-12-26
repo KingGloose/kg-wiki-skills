@@ -180,3 +180,75 @@ test("saveVaultRegistry: 不传 options 时保留已有 exclude", () => {
     temp.cleanup();
   }
 });
+
+test("vault.mjs: 写入模式单库直用、多库拒绝默认静默、无效显式不回退", async () => {
+  const temp = tempDir();
+  try {
+    const single = join(temp.root, "single");
+    const second = join(temp.root, "second");
+    const configDir = join(temp.root, "config");
+    const configFile = join(configDir, "config.json");
+    mkdirSync(join(single, "raw"), { recursive: true });
+    mkdirSync(join(second, "raw"), { recursive: true });
+    mkdirSync(configDir, { recursive: true });
+    writeFileSync(configFile, `${JSON.stringify({
+      version: 1,
+      vault: { default: null, paths: { single }, descriptions: { single: "唯一有效库" } },
+    })}\n`);
+
+    await withEnv({ KG_AGENT_CONFIG_DIR: configDir, KG_VAULT: undefined }, () => {
+      assert.equal(findVault({ mode: "write", cwd: temp.root }), single, "单个有效注册库直用");
+      assert.throws(
+        () => findVault({ mode: "write", explicit: join(temp.root, "missing"), cwd: temp.root }),
+        /--vault 指向/,
+        "显式无效路径不得回退到其他库",
+      );
+
+      writeFileSync(configFile, `${JSON.stringify({
+        version: 1,
+        vault: { default: "single", paths: { single, second }, descriptions: { single: "库1", second: "库2" } },
+      })}\n`);
+      assert.throws(
+        () => findVault({ mode: "write", cwd: temp.root }),
+        (error) => error instanceof VaultNotFoundError
+          && error.message.includes("多个可用知识库")
+          && error.message.includes("不要静默使用默认库"),
+        "多库写入不静默使用默认库",
+      );
+      assert.equal(findVault({ mode: "write", explicit: second }), second);
+
+      writeFileSync(configFile, `${JSON.stringify({
+        version: 1,
+        vault: { default: null, paths: { gone: join(temp.root, "gone") } },
+      })}\n`);
+      assert.throws(
+        () => findVault({ mode: "write", cwd: temp.root }),
+        /写入|不可用/,
+      );
+    });
+  } finally {
+    temp.cleanup();
+  }
+});
+
+test("vault.mjs: 只读模式保留 cwd/祖先 AGENTS.md 向上查找，写入模式不猜", async () => {
+  const temp = tempDir();
+  try {
+    const configDir = join(temp.root, "config");
+    const sentinel = join(temp.root, "repo-with-agents");
+    const nested = join(sentinel, "src");
+    mkdirSync(nested, { recursive: true });
+    writeFileSync(join(sentinel, "AGENTS.md"), "# repo\n");
+
+    await withEnv({ KG_AGENT_CONFIG_DIR: configDir, KG_VAULT: undefined }, () => {
+      assert.equal(findVault({ cwd: nested }), sentinel, "只读检索保留向上查找");
+      assert.throws(
+        () => findVault({ cwd: nested, mode: "write" }),
+        (error) => error instanceof VaultNotFoundError && error.message.includes("找不到可写入的知识库"),
+        "写入模式不得仅因 cwd/祖先 AGENTS.md 猜库",
+      );
+    });
+  } finally {
+    temp.cleanup();
+  }
+});

@@ -3,7 +3,7 @@ import { chmodSync, copyFileSync, mkdirSync, readFileSync, readdirSync, renameSy
 import { basename, dirname, extname, join, relative, resolve, sep } from "node:path";
 import { parseArgs } from "node:util";
 import { fileURLToPath } from "node:url";
-import { isDirectory, isFile, isMainModule, walkFiles } from "../../lib/fs.mjs";
+import { assertPathInside, isDirectory, isFile, isMainModule, walkFiles } from "../../lib/fs.mjs";
 import { expandHome } from "../../lib/vault.mjs";
 
 const TEMPLATES = resolve(dirname(fileURLToPath(import.meta.url)), "../templates");
@@ -137,23 +137,28 @@ export function applyMigration(root, { confirm = false, dryRun = false, log = co
   if (!isDirectory(TEMPLATES)) { error(`[错误] 找不到模板目录 ${TEMPLATES}`); return 1; }
   const data = survey(root); const action = (description, run) => { log(`${dryRun ? "[演练] " : ""}${description}`); if (!dryRun) run(); };
   if (data.to_archive.length) {
-    action("创建 archive/", () => mkdirSync(join(root, "archive"), { recursive: true }));
+    action("创建 archive/", () => mkdirSync(assertPathInside(root, join(root, "archive"), "archive 目录"), { recursive: true }));
     for (const item of data.to_archive) {
-      const destination = join(root, "archive", item.name);
+      const destination = assertPathInside(root, join(root, "archive", item.name), "归档目标");
       if (isFile(destination) || isDirectory(destination)) { error(`[跳过] archive/${item.name} 已存在`); continue; }
       action(`移动 ${item.name} → archive/`, () => renameSync(join(root, item.name), destination));
     }
   }
-  data.missing_dirs.forEach((name) => action(`新建目录 ${name}/`, () => mkdirSync(join(root, name), { recursive: true })));
+  data.missing_dirs.forEach((name) => action(`新建目录 ${name}/`, () => mkdirSync(assertPathInside(root, join(root, name), "新建目录"), { recursive: true })));
   data.missing_files.forEach((name) => {
     const source = join(TEMPLATES, name); if (!isFile(source)) { error(`[跳过] 模板里没有 ${name}`); return; }
-    action(`复制模板 ${name}`, () => copyTemplate(source, join(root, name)));
+    const target = assertPathInside(root, join(root, name), "模板目标");
+    action(`复制模板 ${name}`, () => copyTemplate(source, target));
   });
   data.missing_scripts.forEach((name) => {
     const source = join(TEMPLATES, name); if (!isFile(source)) { error(`[跳过] 模板里没有 ${name}`); return; }
-    action(`安装 ${name}`, () => copyTemplate(source, join(root, name), true));
+    const target = assertPathInside(root, join(root, name), "脚本目标");
+    action(`安装 ${name}`, () => copyTemplate(source, target, true));
   });
-  if (data.needs_gitignore && isFile(join(TEMPLATES, "gitignore"))) action("新建 .gitignore", () => copyTemplate(join(TEMPLATES, "gitignore"), join(root, ".gitignore")));
+  if (data.needs_gitignore && isFile(join(TEMPLATES, "gitignore"))) {
+    const target = assertPathInside(root, join(root, ".gitignore"), "gitignore 目标");
+    action("新建 .gitignore", () => copyTemplate(join(TEMPLATES, "gitignore"), target));
+  }
   if (!dryRun && isFile(join(root, "log.md"))) {
     const date = new Date().toISOString().slice(0, 10); const current = readFileSync(join(root, "log.md"), "utf8");
     const entry = `\n## [${date}] setup | LLM Wiki 改造初始化\n\n- 由 kg-wiki init 执行「整体归档 + 向前新建」。\n- 归档 ${data.to_archive.length} 项（${data.to_archive.reduce((sum, item) => sum + item.files, 0)} 个文件，${human(data.to_archive.reduce((sum, item) => sum + item.size, 0))}）到 \`archive/\`，正文未修改。\n- 安装图片治理工具链（${data.missing_scripts.length} 个文件）。\n`;
