@@ -1,17 +1,14 @@
 {
   "name": "@kg/wiki-skills",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
-  "description": "Node-first runtime and optional Python backends for kg-wiki agent skills.",
+  "description": "kg-wiki + kg-ingest: zero-dependency Node core with optional Python document backends for agent skills.",
   "scripts": {
-    "check": "node scripts/check.mjs"
+    "check": "node scripts/check.mjs",
+    "test": "node --test"
   },
   "engines": {
     "node": ">=22.13"
-  },
-  "dependencies": {
-    "@renmu/bili-api": "^2.15.0",
-    "qrcode": "^1.5.4"
   }
 }

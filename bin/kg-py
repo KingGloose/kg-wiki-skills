@@ -1,20 +1,15 @@
 #!/usr/bin/env bash
-# 用本仓库 .venv 里的 Python 跑保留后端 —— 不需要先激活 venv，也不需要知道仓库在哪。
+# 用本仓库 .venv 里的 Python 跑可选 Python 后端（文档 / 公众号 / 小宇宙）。
+# Node 核心能力不需要它，也不需要先激活 venv。
 #
-# 为什么要有这个：
-#   skill 通常通过软链被发现（如 ~/.agents/skills/kg -> /path/to/kg-wiki-skills），
-#   目录名和仓库名不一致，AI 按文档 `cd kg-wiki-skills` 会失败并开始瞎猜。
-#   本脚本从自身位置反推仓库根，把这个问题彻底消掉。
-#
-# 用法（在任意目录、任意 skill 下）：
-#   <本脚本路径> <脚本.py> [参数...]
-#   kg-py kg-ingest/references/bilibili/list_videos.py toview
+# 用法（在仓库根目录或任意目录）：
+#   ./bin/kg-py <脚本.py> [参数...]
+#   ./bin/kg-py kg-ingest/references/doc/ingest_doc.py ~/Downloads/paper.pdf
 #
 # 相对路径按仓库根解析，绝对路径原样使用。
 
 set -euo pipefail
 
-# 沿软链解析到真实位置（macOS 无 readlink -f，故手动走）
 resolve() {
   local p="$1"
   while [ -L "$p" ]; do
@@ -30,18 +25,6 @@ resolve() {
 SELF="$(resolve "${BASH_SOURCE[0]}")"
 REPO="$(cd "$(dirname "$SELF")/.." && pwd)"
 
-# WSL2: ctranslate2 的 CUDA wheel 不捆系统库，需指向 pip 装的 cuBLAS/cuDNN。
-# 无 nvidia 包或非 Linux 时静默跳过（CPU 路径不受影响）。
-if [ "$(uname -s)" = "Linux" ]; then
-  NV_LIBS=""
-  for libdir in \
-    "$REPO/.venv/lib/python3.12/site-packages/nvidia/cublas/lib" \
-    "$REPO/.venv/lib/python3.12/site-packages/nvidia/cudnn/lib"; do
-    [ -d "$libdir" ] && NV_LIBS="$NV_LIBS:$libdir"
-  done
-  [ -n "$NV_LIBS" ] && export LD_LIBRARY_PATH="${NV_LIBS#:}${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
-fi
-
 if [ -x "$REPO/.venv/bin/python" ]; then
   PY="$REPO/.venv/bin/python"
 elif [ -x "$REPO/.venv/Scripts/python.exe" ]; then
@@ -50,23 +33,26 @@ else
   cat >&2 <<EOF
 [错误] 找不到虚拟环境: $REPO/.venv
 
-  Node 核心能力不依赖 Python；当前脚本属于保留的 Python 后端。
-  让 AI 唤起 kg-install 按需安装，或先运行体检：
-    "$REPO/bin/kg-node" kg-install/scripts/doctor.mjs
+  Node 核心能力不依赖 Python；当前脚本属于可选 Python 后端（文档/公众号/小宇宙）。
+  需要时在仓库根目录创建：
+    uv venv --python 3.12
+    uv pip install -r requirements/doc.txt        # 或 base.txt / wechat.txt
+    uv pip install -e ./packages/media-to-text
+  体检：node scripts/doctor.mjs
 EOF
   exit 1
 fi
 
 if [ $# -eq 0 ]; then
   echo "用法: $(basename "$0") <脚本.py> [参数...]" >&2
-  echo "  例: $(basename "$0") kg-doc/scripts/ingest_doc.py ~/Downloads/paper.pdf" >&2
+  echo "  例: $(basename "$0") kg-ingest/references/doc/ingest_doc.py ~/Downloads/paper.pdf" >&2
   exit 2
 fi
 
 SCRIPT="$1"; shift
 case "$SCRIPT" in
-  /*) ;;                        # 绝对路径原样用
-  *)  SCRIPT="$REPO/$SCRIPT" ;; # 相对路径按仓库根解析
+  /*) ;;
+  *)  SCRIPT="$REPO/$SCRIPT" ;;
 esac
 
 if [ ! -f "$SCRIPT" ]; then
@@ -74,7 +60,6 @@ if [ ! -f "$SCRIPT" ]; then
   exit 1
 fi
 
-# 多数脚本会相对自身定位资源，工作目录用脚本所在目录最安全
 cd "$(dirname "$SCRIPT")"
-export PYTHONPATH="$REPO/kg-media-to-text${PYTHONPATH:+:$PYTHONPATH}"
+export PYTHONPATH="$REPO/packages/media-to-text${PYTHONPATH:+:$PYTHONPATH}"
 exec "$PY" "$SCRIPT" "$@"

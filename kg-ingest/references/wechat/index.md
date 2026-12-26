@@ -1,78 +1,41 @@
-# kg-wechat · 公众号文章消化 skill
+# 公众号文章摄入（公开单篇）
 
-把用户读到的公众号文章，抓成带本地图片的干净 Markdown，让 AI 解析，最终按 `AGENTS.md` 的 Ingest 流程沉淀进 `wiki/`。
+只处理公开单篇 `https://mp.weixin.qq.com/s/...` 文章：无需登录与 cookie，转为带本地图片的 Markdown。
+不做批量历史抓取、不处理登录态或付费内容。
 
-## 何时用
+## 环境
 
-- 「把这篇公众号文章存进知识库 <链接>」
-- 「解析这篇文章 <链接>」
-- 「这篇公众号转成 markdown」
-
-## 关键前提与边界
-
-- **只处理单篇公开文章**：`https://mp.weixin.qq.com/s/xxx` 这种分享链接是公开的，**无需登录、无需 cookie**，直接抓即可。
-- **不做批量/历史抓取**：抓某公众号全部历史文章需要登录凭证 + 无头浏览器 + 代理池，容易触发风控，本 skill 不涉及。
-- **图片防盗链**：公众号图片由 `mmbiz.qpic.cn` 提供，检查 Referer，直接引用原链接会裂图。脚本默认带 Referer 下载到本地，从根上解决。
-
-## 前置：环境准备
-
-**环境已统一到 `skills/.venv`，安装步骤见 [`../../../README.md`](../../../README.md)。**
-本 skill 需要：`base` + `wechat`。
+可选 Python 后端，需要仓库虚拟环境中的 `requirements/base.txt` 与 `requirements/wechat.txt`，以及 `packages/media-to-text`（见根目录 `README.md`）：
 
 ```bash
-# 路径相对本 SKILL.md 所在目录（AI 会自动解析成绝对路径）
-source ../../../.venv/bin/activate
+uv pip install -r requirements/base.txt -r requirements/wechat.txt
+uv pip install -e ./packages/media-to-text
 ```
 
-> **手动执行时**先 `cd` 到本 skill 目录。Windows PowerShell 用
-> `..\.venv\Scripts\Activate.ps1`，CMD 用 `..\.venv\Scripts\activate.bat`。
->
-> 嫌麻烦可用 `../../../bin/kg-py`，它自己找环境，无需激活也无需 cd：
-> `../../../bin/kg-py kg-ingest/references/wechat/<脚本>.py [参数]`
+## 用法
 
-## 脚本用法
+以下命令在 `kg-ingest` 目录执行：
 
 ```bash
+# 只看正文（不下载图片）
+python references/wechat/wechat_to_md.py "<公众号URL>" --no-images
 
-# 抓文章 → md 存到指定路径，图片存到指定 assets 目录
-../../../bin/kg-py kg-ingest/references/wechat/wechat_to_md.py "<公众号URL>" --out <输出.md> --assets <图片目录>
-
-# 只看正文（打到 stdout，不下图，用于快速预览/AI 直接读）
-../../../bin/kg-py kg-ingest/references/wechat/wechat_to_md.py "<公众号URL>" --no-images
+# 正式抓取：正文 + 图片落知识库 assets/
+python references/wechat/wechat_to_md.py "<公众号URL>" \
+  --out /path/to/vault/raw/wx-2026-01-01-标题.md \
+  --assets /path/to/vault/assets \
+  --asset-prefix "../assets"
 ```
 
-参数：
-- `--out`：输出 md 路径；不给则打到 stdout。
-- `--assets`：图片下载目录；不给时默认 `<out同级>/assets`。
-- `--asset-prefix`：md 里图片引用前缀，默认 `assets`。
-- `--no-images`：不下载图片（保留原链接，会防盗链裂图，仅用于纯文字预览）。
+参数：`--out` 输出 md 路径（不给则打到 stdout）| `--assets` 图片目录（默认 `<out同级>/assets`）|
+`--asset-prefix` md 图片引用前缀（默认 `assets`）| `--no-images` 不下载图片 |
+`--no-compress` 不把图片压成 WebP。
 
-脚本会在 md 开头写好 frontmatter：标题、作者、公众号名、发布日期、原文链接、抓取日期，方便溯源。
+脚本会在 Markdown 头部写标题、作者、公众号名、发布日期、原文链接与抓取日期；图片默认压缩成 WebP 控制库体积。
 
-## 工作流（遵守 AGENTS.md）
+## 流程与边界
 
-1. 用户给公众号链接。
-2. 先抓正文预览判断价值：`wechat_to_md.py <url> --no-images`，读正文和用户讨论。
-3. 决定沉淀 → 正式抓取带图版本，**图片存进库的 `assets/`**：
-
-   ```bash
-   ../../../bin/kg-py kg-ingest/references/wechat/wechat_to_md.py "<url>" \
-     --out /path/to/vault/raw/wx-<日期>-<短标题>.md \
-     --assets /path/to/vault/assets \
-     --asset-prefix "../assets"
-   ```
-
-   将 `/path/to/vault` 换成 `kg-vault which` 返回的知识库绝对路径。
-   > raw 里的 md 引用 `../assets/xxx`；若沉淀成 wiki 页，注意按 wiki 页所在层级调整图片相对路径，或统一用 Obsidian `![[assets/文件名]]` 语法（见 AGENTS.md 写作约定）。
-4. 按 `AGENTS.md` 判断沉淀方式：
-   - 纯通用知识 → 只在 `index.md` 补唤醒关键词。
-   - 有个人判断/项目上下文/独特理解 → 写 `wiki/` 对应领域页，有真实关联才建双链 `[[...]]`（宁缺毋滥，没关联不建）。
-   - **图片按 A/B/C 三档处理**：知识型图（架构图/流程图，有信息量）保留 + 补文字说明；装饰型图忽略。优先文字，别让知识困在图里。
-5. 追加 `log.md` 一条。
-
-## 边界与坑
-
-- **风控**：单篇公开文章基本不触发；若脚本报「环境异常/频繁」，稍等或换网络。别用它做批量抓取。
-- **非图文消息**：视频号动态、纯图片消息可能没有 `js_content` 正文容器，脚本会明确报错。
-- **图片格式**：按 URL 里的 `wx_fmt` 存（png/jpeg/gif/webp）。gif 动图也会下载，注意体积。
-- **付费/仅关注可见文章**：本 skill 不处理需要登录态的受限内容。
+1. 先用 `kg-wiki` 选择目标库，再给 `--out` / `--assets` 传该库路径。
+2. 先 `--no-images` 预览并与用户讨论，再正式抓取。
+3. 按目标库 `AGENTS.md` 沉淀；图片只保留有信息量的类型，正文优先。
+4. 付费/仅关注可见文章不处理；触发平台风控时稍后重试，不做批量抓取。

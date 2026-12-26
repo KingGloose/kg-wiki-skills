@@ -3,7 +3,7 @@
 **/.venv/
 .venv
 
-# 敏感凭证（如 B 站 SESSDATA）
+# 敏感凭证
 .env
 **/.env
 
@@ -20,7 +20,6 @@ dist/
 # 运行时产物
 .vault-index.json
 .review-log.json
-qrcode.png
 .DS_Store
 **/.DS_Store
 .pi-subagents/

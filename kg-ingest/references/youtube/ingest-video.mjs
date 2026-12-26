@@ -1,13 +1,13 @@
 #!/usr/bin/env node
-import { mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { isMainModule } from "../../../lib/fs.mjs";
 import { VaultNotFoundError, expandHome, findVault } from "../../../lib/vault.mjs";
 
 const DEFAULT_LANGUAGES = ["zh-Hans", "zh-CN", "zh", "en", "en-orig"];
-const SKILLS_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
 
 export function sanitize(name) { return (String(name).replace(/[\\/:*?"<>|\n\r\t]/g, "_").trim() || "video").slice(0, 60); }
 export function formatDuration(seconds) { const value = Number(seconds); if (!Number.isFinite(value)) return ""; const hours = Math.floor(value / 3600); const minutes = Math.floor(value % 3600 / 60); const rest = Math.floor(value % 60); return hours ? `${hours}:${String(minutes).padStart(2, "0")}:${String(rest).padStart(2, "0")}` : `${minutes}:${String(rest).padStart(2, "0")}`; }
@@ -48,16 +48,6 @@ export function trySubtitles(url, languages, run = command) {
   } finally { rmSync(directory, { recursive: true, force: true }); }
 }
 
-function runAsr(url, model, run = command) {
-  const directory = mkdtempSync(join(tmpdir(), "yt-asr-"));
-  try {
-    const download = run("yt-dlp", ["-x", "--audio-format", "mp3", "--no-warnings", "-o", join(directory, "audio.%(ext)s"), url], { timeout: 600_000 }); if (download.code) throw new Error("音频下载失败");
-    const file = readdirSync(directory).find((name) => name.startsWith("audio.")); if (!file) throw new Error("未找到下载的音频文件"); console.error(`[ok] 音频 ${(statSync(join(directory, file)).size / 1048576).toFixed(1)} MB，开始本地转写`);
-    const args = [join(SKILLS_ROOT, "bin", "kg-py"), "kg-media-to-text/scripts/to-text.py", join(directory, file), "--json"]; if (model) args.push("--model", model);
-    const result = run(args[0], args.slice(1), { timeout: 7_200_000 }); if (result.code) throw new Error(result.stderr.trim() || "本地转写失败"); return JSON.parse(result.stdout);
-  } finally { rmSync(directory, { recursive: true, force: true }); }
-}
-
 export function buildMarkdown(info, body, source) {
   const lines = [`# ${info.title}`, "", `- 频道: ${info.channel}`, `- 时长: ${info.duration}`, `- 上传日期: ${info.upload_date}`, `- 链接: ${info.url}`, `- 文本来源: ${source}`, `- 摄入日期: ${new Date().toISOString().slice(0, 10)}`];
   if (info.view_count) lines.splice(4, 0, `- 播放量: ${info.view_count}`); lines.push("", "---", "", "## 简介", "", info.description || "（无简介）", "", "---", "", `## 正文（${source}）`, "", body); return `${lines.join("\n")}\n`;
@@ -65,22 +55,47 @@ export function buildMarkdown(info, body, source) {
 
 function parseCli(argv) {
   const positionals = []; const options = {};
-  for (let index = 0; index < argv.length; index += 1) { const value = argv[index]; if (["--asr", "--stdout"].includes(value)) options[value.slice(2)] = true; else if (value.startsWith("--")) { if (!argv[index + 1]) throw new Error(`${value} 缺少值`); options[value.slice(2)] = argv[++index]; } else positionals.push(value); }
+  for (let index = 0; index < argv.length; index += 1) {
+    const value = argv[index];
+    if (value === "--stdout") options.stdout = true;
+    else if (["--lang", "--out", "--vault"].includes(value)) { if (!argv[index + 1]) throw new Error(`${value} 缺少值`); options[value.slice(2)] = argv[++index]; }
+    else if (value.startsWith("--")) throw new Error(`不支持的参数: ${value}（本脚本只处理现成字幕 L0）`);
+    else positionals.push(value);
+  }
   return { url: positionals[0], options };
 }
 
 export function main(argv = process.argv.slice(2), run = command) {
-  const { url: input, options } = parseCli(argv); if (!input || ["--help", "-h"].includes(input)) { console.log("ingest-video.mjs <YouTube URL|ID> [--lang ...] [--asr] [--model ...] [--stdout] [--out file] [--vault path]"); return input ? 0 : 1; }
-  const url = !input.startsWith("http") && /^[\w-]{11}$/.test(input) ? `https://www.youtube.com/watch?v=${input}` : input; console.error(`[..] 获取视频信息 ${url}`); const info = getInfo(url, run); console.error(`[ok] 《${info.title}》| ${info.channel} | ${info.duration}`);
-  let body = ""; let source = "";
-  if (!options.asr) { const got = trySubtitles(url, options.lang ? options.lang.split(",").map((item) => item.trim()).filter(Boolean) : DEFAULT_LANGUAGES, run); if (got) { body = got.text; source = `字幕 ${got.tag}`; } }
-  if (!body) { const result = runAsr(url, options.model, run); body = result.text; source = `本地 ASR（${result.backend}，可能有识别误差）`; }
-  if (!body?.trim()) { console.error("[错误] 未获得任何文本内容"); return 3; } const content = buildMarkdown(info, body, source);
+  const { url: input, options } = parseCli(argv);
+  if (!input || ["--help", "-h"].includes(input)) { console.log("ingest-video.mjs <YouTube URL|ID> [--lang zh-Hans,en] [--stdout] [--out file] [--vault path]"); return input ? 0 : 1; }
+  const url = !input.startsWith("http") && /^[\w-]{11}$/.test(input) ? `https://www.youtube.com/watch?v=${input}` : input;
+  console.error(`[..] 获取视频信息 ${url}`);
+  const info = getInfo(url, run);
+  console.error(`[ok] 《${info.title}》| ${info.channel} | ${info.duration}`);
+  const languages = options.lang ? options.lang.split(",").map((item) => item.trim()).filter(Boolean) : DEFAULT_LANGUAGES;
+  const got = trySubtitles(url, languages, run);
+  if (!got) {
+    console.error("[错误] 该视频没有可用字幕（L0）。本脚本不下载音频、不做本地转写；请换带字幕的视频或手动处理。");
+    return 3;
+  }
+  const source = `字幕 ${got.tag}`;
+  const content = buildMarkdown(info, got.text, source);
   if (options.stdout) { process.stdout.write(content); return 0; }
   let output;
   if (options.out) output = resolve(expandHome(options.out));
-  else { let vault; try { vault = findVault({ hint: fileURLToPath(import.meta.url), explicit: options.vault }); } catch (error) { if (!(error instanceof VaultNotFoundError)) throw error; console.error(`[错误] ${error.message}`); return 2; } output = join(vault, "raw", `yt-${info.id}-${sanitize(info.title)}.md`); }
-  mkdirSync(dirname(output), { recursive: true }); writeFileSync(output, content, "utf8"); console.error(`[ok] 已写入 ${output}`); console.log(output); return 0;
+  else {
+    let vault;
+    try { vault = findVault({ hint: fileURLToPath(import.meta.url), explicit: options.vault }); }
+    catch (error) { if (!(error instanceof VaultNotFoundError)) throw error; console.error(`[错误] ${error.message}`); return 2; }
+    output = join(vault, "raw", `yt-${info.id}-${sanitize(info.title)}.md`);
+  }
+  mkdirSync(dirname(output), { recursive: true });
+  writeFileSync(output, content, "utf8");
+  console.error(`[ok] 已写入 ${output}`);
+  console.log(output);
+  return 0;
 }
 
-if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) { try { process.exitCode = main(); } catch (error) { console.error(`[错误] ${error instanceof Error ? error.message : String(error)}`); process.exitCode = 1; } }
+if (isMainModule(import.meta.url)) {
+  try { process.exitCode = main(); } catch (error) { console.error(`[错误] ${error instanceof Error ? error.message : String(error)}`); process.exitCode = 1; }
+}

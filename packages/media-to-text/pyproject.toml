@@ -1,0 +1,17 @@
+[project]
+name = "media-to-text"
+version = "0.2.0"
+description = "底层可选文档转换库：PDF(Docling)/Office(MarkItDown)/纯文本 → 文字，并复用图片压缩与知识库定位。"
+requires-python = ">=3.12"
+dependencies = []
+
+# 可选依赖：只保留文档解析能力，不做音视频转写
+[project.optional-dependencies]
+doc = ["docling>=2.0.0", "markitdown>=0.0.1a2"]
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+include = ["media_to_text*"]

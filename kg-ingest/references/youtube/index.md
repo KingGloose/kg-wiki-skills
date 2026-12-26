@@ -1,73 +1,33 @@
-# kg-youtube · YouTube 视频消化
+# YouTube 视频摄入（仅 L0 现成字幕）
 
-把 YouTube 上的技术演讲/教程转成可读文字，AI 解析后按 `AGENTS.md` 沉淀进 `wiki/`。
-
-## 何时用
-
-- 「解析这个视频 <YouTube 链接>」
-- 「这个演讲讲了什么」
-- 「把这个 YouTube 存进知识库」
-
-## 为什么 YouTube 比 B站更划算
-
-**字幕覆盖率高得多**：YouTube 有官方人工字幕 + 157 种自动字幕（含自动翻译），
-绝大多数视频都能走 **L0 白拿**（直接搬运平台已生成的文字，零本地算力）。
-B站很多视频没有 CC/AI 字幕，得走 ASR。
+只抓取 YouTube 平台已有字幕（人工或自动），转成 Markdown 落 `raw/`。
+**不做本地转写**：无字幕时脚本清晰退出，不下载音频、不调用任何 ASR。
 
 ## 环境
 
-字幕路径只需要系统可执行的 `yt-dlp`；Node 主流程不需要激活 venv。
-只有无字幕、强制 `--asr` 时，才需要仓库 Python 后端和 ffmpeg。
+- Node.js 22.13+（零 npm 依赖）
+- 系统可执行的 `yt-dlp`
 
 ## 用法
 
+以下命令在 `kg-ingest` 目录执行：
+
 ```bash
-# 默认：按语言优先级找字幕，找不到才本地转写
-../../../bin/kg-node kg-ingest/references/youtube/ingest-video.mjs "https://www.youtube.com/watch?v=xxxx"
-../../../bin/kg-node kg-ingest/references/youtube/ingest-video.mjs xxxxxxxxxxx          # 直接给 11 位视频 ID 也行
-
-# 指定字幕语言优先级（默认 zh-Hans,zh-CN,zh,en,en-orig）
-../../../bin/kg-node kg-ingest/references/youtube/ingest-video.mjs "<链接>" --lang en
-../../../bin/kg-node kg-ingest/references/youtube/ingest-video.mjs "<链接>" --lang zh-Hans,en
-
-# 跳过字幕，强制本地 ASR（字幕质量差时用）
-../../../bin/kg-node kg-ingest/references/youtube/ingest-video.mjs "<链接>" --asr
-
-# 预览不落盘 / 自定义输出
-../../../bin/kg-node kg-ingest/references/youtube/ingest-video.mjs "<链接>" --stdout
-../../../bin/kg-node kg-ingest/references/youtube/ingest-video.mjs "<链接>" --out /path/to/vault/raw/自定义.md
+node references/youtube/ingest-video.mjs "https://www.youtube.com/watch?v=xxxxxxxxxxx"
+node references/youtube/ingest-video.mjs xxxxxxxxxxx
+node references/youtube/ingest-video.mjs "<链接>" --lang en
+node references/youtube/ingest-video.mjs "<链接>" --lang zh-Hans,en
+node references/youtube/ingest-video.mjs "<链接>" --stdout
+node references/youtube/ingest-video.mjs "<链接>" --out /path/to/vault/raw/custom.md
+node references/youtube/ingest-video.mjs "<链接>" --vault /path/to/vault
 ```
 
-## 工作流（遵守 AGENTS.md）
+默认语言优先级：`zh-Hans,zh-CN,zh,en,en-orig`。脚本逐个语言先试人工字幕再试自动字幕，
+遇到 429 会跳过该语言继续尝试；找到字幕后落 `raw/yt-<视频ID>-<标题>.md`，头部记录频道、时长、上传日期、播放量与文本来源。
 
-1. 用户给链接 → 跑脚本。脚本会先报告有哪些字幕语言可用。
-2. 拿到文本后**先和用户讨论**：这个视频讲了什么、值不值得沉淀。
-   - 产物落 `raw/yt-<视频ID>-<标题>.md`，头部含频道/时长/上传日期/播放量/**文本来源**（字幕 or ASR）做溯源。
-3. 按 `AGENTS.md` 判断沉淀方式：
-   - 纯通用知识 → 只在 `index.md` 补唤醒关键词。
-   - 有个人判断/项目上下文/独特理解 → 写 `wiki/` 领域页，有真实关联才建双链 `[[...]]`（宁缺毋滥）。
-4. 追加 `log.md` 一条。
+## 边界
 
-## 边界与坑
-
-- **429 限流**：一次请求多个字幕语言容易被 YouTube 限流。脚本因此**逐个语言尝试、拿到就停**，
-  遇到 429 会跳过该语言继续下一个（实测有效）。别改成一次请求多语言。
-- **自动字幕 ≠ 人工字幕**：脚本每种语言先试人工（`--write-subs`）再试自动（`--write-auto-subs`），
-  产物头部标注了实际来源（如 `字幕 en(自动)`）。自动字幕无标点、可能有识别错误，解析时注意。
-- **自动翻译字幕质量差**：`xx-en`（从英文自动翻译）这类语言标记的字幕是机翻，
-  宁可用原文 `en` 让 AI 直接读英文，别用机翻中文。
-- **VTT 清理**：YouTube 自动字幕带内联时间标签 `<00:00:19><c>` 和滚动重复行，脚本已清理。
-- **yt-dlp 警告 JS runtime**：会提示缺 deno 等 JS 运行时导致"部分格式缺失"。
-  抓字幕和音频不受影响，可忽略。
-- **私有/受限视频**：需登录或地区限制的会失败，脚本给出明确提示（本 skill 不处理登录态）。
-- **ASR 不区分说话人**：多人对谈的转写是连续文本，解析时不确定谁在说就说不确定。
-- **本地 ASR 的 Python 边界**：Node 只把下载好的音频交给
-  `kg-media-to-text/scripts/to-text.py`，Docling/Whisper 依赖仍留在 `.venv`，不会污染 Node 主流程。
-
-## 已验证
-
-- 人工字幕路径：`dQw4w9WgXcQ` → 2066 字符，元信息完整（频道/时长/播放量/上传日期）。
-- 自动字幕路径：`BKorP55Aqvg` → 5904 字符。
-- 429 限流处理：请求 zh-Hans 触发 429 后正确跳过、降级到 en 人工字幕成功。
-- VTT 清理：无内联时间标签、无 `<c>` 标签、无滚动重复行残留。
-- 边界：无效视频 ID 给明确报错；纯 11 位 ID 输入能自动补全 URL；无临时文件泄漏。
+- 私有、需登录或地区受限的视频会给出明确错误。
+- 自动字幕可能无标点或有识别误差，正文头部会标注来源；解析时不要当作逐字原文。
+- 无字幕时返回非零退出码（3），不会尝试下载音频或转写。
+- 抓到的文本先和用户讨论价值，再按目标库 `AGENTS.md` 决定只补 `index.md` 还是沉淀 `wiki/`。
